@@ -5,6 +5,8 @@ vcpkg_from_gitlab(
     REF "${VERSION}"
     SHA512 d13d9dd7f2f58ebced793a1fbe97101b3a476ae3f459a5bfcf6adc015b7cbd559e19f46933ec37acd55e26393cd4fed078b55f1d92e6b95defc7031b50a1e5ba
     HEAD_REF master
+    PATCHES
+        fix-onnxruntime-include.patch
 )
 
 vcpkg_configure_meson(
