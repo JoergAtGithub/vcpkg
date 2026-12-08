@@ -1,0 +1,13 @@
+diff --git a/spa/plugins/filter-graph/plugin_onnx.c b/spa/plugins/filter-graph/plugin_onnx.c
+index 3ef12e9..a84d010 100644
+--- a/spa/plugins/filter-graph/plugin_onnx.c
++++ b/spa/plugins/filter-graph/plugin_onnx.c
+@@ -16,7 +16,7 @@
+ #include <spa/utils/json.h>
+ #include <spa/support/log.h>
+ 
+-#include <onnxruntime/onnxruntime_c_api.h>
++#include <onnxruntime_c_api.h>
+ 
+ #include "audio-plugin.h"
+ 
