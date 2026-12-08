@@ -12,6 +12,7 @@ vcpkg_from_github(
     SHA512 214a3316d2850bbd565447c6d4e939ca7b32981865aa11b7b0b12dabeb600718a677bf3e09ae1e4faf9c51c6dd9112f7ca4fb6faa7408f2b39625b0b0c951f99
     PATCHES
         fix-cmake.patch # .framework install dir, wasm re2 workaround
+        fix-static-cmake-include.patch
         fix-cmake-cuda.patch
         fix-cmake-mlas.patch
         use-vcpkg-coremltools.patch # use the coremltools port instead of building its sources

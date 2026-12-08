@@ -1,0 +1,26 @@
+diff --git a/spa/meson.build b/spa/meson.build
+index f8acaec..e02b6ac 100644
+--- a/spa/meson.build
++++ b/spa/meson.build
+@@ -154,7 +154,8 @@ if get_option('spa-plugins').allowed()
+ 
+   summary({'ffmpeg': avfilter_dep.found()}, bool_yn: true, section: 'filter-graph')
+ 
+-  onnxruntime_dep = dependency('libonnxruntime', required: get_option('onnxruntime'))
++  onnxruntime_dep = dependency('onnxruntime', method: 'cmake',
++    modules: ['onnxruntime::onnxruntime'], required: get_option('onnxruntime'))
+   summary({'onnxruntime': onnxruntime_dep.found()}, bool_yn: true, section: 'filter-graph')
+ 
+   cdata.set('HAVE_SPA_PLUGINS', true)
+diff --git a/spa/plugins/filter-graph/meson.build b/spa/plugins/filter-graph/meson.build
+index 94ee0bd..5d26ac8 100644
+--- a/spa/plugins/filter-graph/meson.build
++++ b/spa/plugins/filter-graph/meson.build
+@@ -128,6 +128,7 @@ endif
+ if onnxruntime_dep.found()
+ spa_filter_graph_plugin_onnx = shared_library('spa-filter-graph-plugin-onnx',
+   [ 'plugin_onnx.c' ],
++  link_language : 'cpp',
+   include_directories : [configinc],
+   install : true,
+   install_dir : spa_plugindir / 'filter-graph',

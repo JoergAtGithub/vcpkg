@@ -7,6 +7,7 @@ vcpkg_from_gitlab(
     HEAD_REF master
     PATCHES
         fix-onnxruntime-include.patch
+        fix-onnxruntime-cmake-linkage.patch
 )
 
 vcpkg_configure_meson(

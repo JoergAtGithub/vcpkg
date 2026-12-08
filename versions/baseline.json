@@ -7562,7 +7562,7 @@
     },
     "onnxruntime": {
       "baseline": "1.32.0",
-      "port-version": 0
+      "port-version": 1
     },
     "oof": {
       "baseline": "2021-11-23",
@@ -8038,7 +8038,7 @@
     },
     "pipewire": {
       "baseline": "1.6.7",
-      "port-version": 0
+      "port-version": 2
     },
     "pistache": {
       "baseline": "0.4.26",

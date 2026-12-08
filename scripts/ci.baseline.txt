@@ -954,7 +954,6 @@ osg:arm64-linux=fail
 paraview:arm64-windows-static-md=fail
 paraview:arm64-windows=fail
 pfring:arm64-linux=fail
-pipewire:arm64-linux=fail
 plib:arm-neon-android=fail
 plib:arm64-android=fail
 plib:x64-android=fail

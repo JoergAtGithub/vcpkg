@@ -1041,7 +1041,6 @@ pcl[visualization]:arm64-linux=cascade
 pcl[vtk]:arm64-linux=cascade
 pfring:arm64-linux=fail
 pfring:arm64-osx=fail
-pipewire:arm64-linux=fail
 pixel:arm64-linux=cascade
 plplot:arm64-linux=fail # Cannot find required math library
 plplot[wxwidgets]:arm64-linux=cascade
