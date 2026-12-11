@@ -144,14 +144,6 @@ jobs:
       if: runner.os != 'Linux'
       run: cmake -E copy_directory ${{ github.workspace }}/mixxx-vcpkg ${{ matrix.vcpkg_path }}
 
-    - name: "Work around actions/runner-images#9966"
-      if: matrix.os == 'macos-15-intel'
-      run: |
-        brew list -1 | grep python@ | while read formula; do
-          brew unlink $formula
-          brew link --overwrite $formula
-        done
-
     - name: Free disk space on macOS ARM64
       if: matrix.deps_name == 'arm64-osx'
       shell: bash
