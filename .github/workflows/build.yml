@@ -6,6 +6,7 @@ on:
     types: [opened, synchronize, reopened, edited]
 
 permissions:
+  actions: read # List download cache entries
   contents: read # Fetch code (actions/checkout)
   packages: write # Upload and publish packages to GitHub Packages
 
@@ -129,7 +130,6 @@ jobs:
         sudo rm -rf /usr/local/share/vcpkg       # Size unknown, but obvious duplicate
         sudo rm -rf /opt/ghc                     # Free up ~2G (Haskell)
         sudo rm -rf /usr/local/graalvm           # Free up ~1G
-        sudo rm -rf /usr/local/lib/node_modules  # Free up ~500M
         sudo rm -rf /usr/share/postgresql        # Free up ~1G
         sudo rm -rf /usr/share/mysql             # Free up ~800M
         sudo rm -rf /usr/local/lib/php           # Free up ~600M
@@ -143,6 +143,42 @@ jobs:
     - name: Move checkout
       if: runner.os != 'Linux'
       run: cmake -E copy_directory ${{ github.workspace }}/mixxx-vcpkg ${{ matrix.vcpkg_path }}
+
+    - name: Restore vcpkg downloads
+      id: restore-download-cache
+      uses: actions/github-script@v8
+      continue-on-error: true
+      env:
+        DOWNLOAD_DIR: ${{ matrix.vcpkg_path }}/downloads
+      with:
+        script: |
+          const npmDir = require('path').join(process.env.RUNNER_TEMP, 'download-cache-npm-dir');
+          await exec.exec('npm', [
+            'install', '--prefix', npmDir, '--ignore-scripts', '@actions/cache@5.0.0'
+          ]);
+
+          require('fs').mkdirSync(process.env.DOWNLOAD_DIR, { recursive: true });
+          process.env.GITHUB_WORKSPACE = process.env.DOWNLOAD_DIR;
+          process.chdir(process.env.DOWNLOAD_DIR);
+
+          const refs = new Set();
+          if (context.payload.pull_request) {
+            refs.add(`refs/heads/${context.payload.pull_request.base.ref}`);
+            if (context.payload.pull_request.head.repo?.full_name === context.payload.repository.full_name)
+              refs.add(`refs/heads/${context.payload.pull_request.head.ref}`);
+          }
+          refs.add(process.env.GITHUB_REF);
+          for (const ref of refs) {
+            // Git refs cannot contain '..', so it safely separates the ref from the filename.
+            const prefix = `vcpkg-download-file.${ref.replace(/%/g, '%25').replace(/,/g, '%2C')}..`;
+            for (const { key } of await github.paginate(github.rest.actions.getActionsCacheList, {
+              ...context.repo, ref, key: prefix, per_page: 100
+            })) {
+              await require(require('path').join(npmDir, 'node_modules', '@actions', 'cache')).restoreCache([
+                './' + Buffer.from(key.slice(prefix.length), 'base64url').toString('utf8').replace(/[[?*]/g, '[$&]')
+              ], key, [], {}, true);
+            }
+          }
 
     - name: "[macOS] Setup MacPorts"
       if: runner.os == 'macOS'
@@ -262,7 +298,7 @@ jobs:
       run: ${{ matrix.check_disk_space }}
 
     - name: Build packages
-      run: ./vcpkg install --vcpkg-root=${{ matrix.vcpkg_path }} --clean-after-build --recurse --feature-flags="-compilertracking,manifests,registries,versions" --x-abi-tools-use-exact-versions
+      run: ./vcpkg install --vcpkg-root=${{ matrix.vcpkg_path }} --clean-buildtrees-after-build --clean-packages-after-build --recurse --feature-flags="-compilertracking,manifests,registries,versions" --x-abi-tools-use-exact-versions
       working-directory: ${{ matrix.vcpkg_path }}
       
 
@@ -401,3 +437,36 @@ jobs:
       shell: bash
       run: |
         echo "C:/Windows/System32;C:/ProgramData/Chocolatey/bin" >> $GITHUB_PATH
+
+    - name: Save new vcpkg downloads
+      if: github.event_name == 'push' && github.repository_owner == 'JoergAtGithub' && steps.restore-download-cache.outcome == 'success'
+      uses: actions/github-script@v8
+      continue-on-error: true
+      env:
+        DOWNLOAD_DIR: ${{ matrix.vcpkg_path }}/downloads
+      with:
+        script: |
+          const prefix = `vcpkg-download-file.${process.env.GITHUB_REF.replace(/%/g, '%25').replace(/,/g, '%2C')}..`;
+          process.env.GITHUB_WORKSPACE = process.env.DOWNLOAD_DIR;
+          process.chdir(process.env.DOWNLOAD_DIR);
+          const cachedKeys = new Set((await github.paginate(github.rest.actions.getActionsCacheList, {
+            ...context.repo, ref: process.env.GITHUB_REF, key: prefix, per_page: 100
+          })).map(entry => entry.key));
+          for (const { name } of require('fs').readdirSync(process.env.DOWNLOAD_DIR, { withFileTypes: true })
+            .filter(entry => entry.isFile())) {
+            const key = prefix + Buffer.from(name).toString('base64url');
+            if (cachedKeys.has(key)) continue;
+            if (key.length > 512) {
+              core.warning(`Cannot cache download with key longer than 512 characters: ${name}`);
+              continue;
+            }
+            if (name.trimEnd() !== name || /[\\/\x00-\x1f]/.test(name)) {
+              core.warning(`Cannot cache download with filename: ${JSON.stringify(name)}`);
+              continue;
+            }
+            if (await require(require('path').join(
+              process.env.RUNNER_TEMP, 'download-cache-npm-dir', 'node_modules', '@actions', 'cache'
+            )).saveCache(['./' + name.replace(/[[?*]/g, '[$&]')], key, {}, true) === -1) {
+              core.warning(`Could not save download cache entry for ${name}; it may already exist`);
+            }
+          }
