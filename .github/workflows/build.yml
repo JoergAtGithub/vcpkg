@@ -144,41 +144,16 @@ jobs:
       if: runner.os != 'Linux'
       run: cmake -E copy_directory ${{ github.workspace }}/mixxx-vcpkg ${{ matrix.vcpkg_path }}
 
-    - name: Restore vcpkg downloads
+    - name: Prepare vcpkg download cache
       id: restore-download-cache
       uses: actions/github-script@v8
       continue-on-error: true
-      env:
-        DOWNLOAD_DIR: ${{ matrix.vcpkg_path }}/downloads
       with:
         script: |
           const npmDir = require('path').join(process.env.RUNNER_TEMP, 'download-cache-npm-dir');
           await exec.exec('npm', [
             'install', '--prefix', npmDir, '--ignore-scripts', '@actions/cache@5.0.0'
           ]);
-
-          require('fs').mkdirSync(process.env.DOWNLOAD_DIR, { recursive: true });
-          process.env.GITHUB_WORKSPACE = process.env.DOWNLOAD_DIR;
-          process.chdir(process.env.DOWNLOAD_DIR);
-
-          const refs = new Set();
-          if (context.payload.pull_request) {
-            refs.add(`refs/heads/${context.payload.pull_request.base.ref}`);
-            if (context.payload.pull_request.head.repo?.full_name === context.payload.repository.full_name)
-              refs.add(`refs/heads/${context.payload.pull_request.head.ref}`);
-          }
-          refs.add(process.env.GITHUB_REF);
-          for (const ref of refs) {
-            // Git refs cannot contain '..', so it safely separates the ref from the filename.
-            const prefix = `vcpkg-download-file.${ref.replace(/%/g, '%25').replace(/,/g, '%2C')}..`;
-            for (const { key } of await github.paginate(github.rest.actions.getActionsCacheList, {
-              ...context.repo, ref, key: prefix, per_page: 100
-            })) {
-              await require(require('path').join(npmDir, 'node_modules', '@actions', 'cache')).restoreCache([
-                './' + Buffer.from(key.slice(prefix.length), 'base64url').toString('utf8').replace(/[[?*]/g, '[$&]')
-              ], key, [], {}, true);
-            }
-          }
 
     - name: "[macOS] Setup MacPorts"
       if: runner.os == 'macOS'
@@ -298,8 +273,115 @@ jobs:
       run: ${{ matrix.check_disk_space }}
 
     - name: Build packages
-      run: ./vcpkg install --vcpkg-root=${{ matrix.vcpkg_path }} --clean-buildtrees-after-build --clean-packages-after-build --recurse --feature-flags="-compilertracking,manifests,registries,versions" --x-abi-tools-use-exact-versions
-      working-directory: ${{ matrix.vcpkg_path }}
+      uses: actions/github-script@v8
+      env:
+        VCPKG_DIR: ${{ matrix.vcpkg_path }}
+        CACHE_READY: ${{ steps.restore-download-cache.outcome == 'success' }}
+      with:
+        script: |
+          const fs = require('fs');
+          const path = require('path');
+          const buildEnv = { ...process.env };
+          const originalCwd = process.cwd();
+          const vcpkg = path.join(process.env.VCPKG_DIR, process.platform === 'win32' ? 'vcpkg.exe' : 'vcpkg');
+          const args = [
+            'install', `--vcpkg-root=${process.env.VCPKG_DIR}`,
+            '--clean-buildtrees-after-build', '--clean-packages-after-build', '--recurse',
+            '--feature-flags=-compilertracking,manifests,registries,versions', '--x-abi-tools-use-exact-versions'
+          ];
+          let server;
+          let staging;
+          if (process.env.CACHE_READY === 'true') {
+            try {
+              const cache = require(path.join(process.env.RUNNER_TEMP, 'download-cache-npm-dir', 'node_modules', '@actions', 'cache'));
+              const refs = new Set([process.env.GITHUB_REF]);
+              if (context.payload.pull_request) {
+                if (context.payload.pull_request.head.repo?.full_name === context.payload.repository.full_name)
+                  refs.add(`refs/heads/${context.payload.pull_request.head.ref}`);
+                refs.add(`refs/heads/${context.payload.pull_request.base.ref}`);
+              }
+              staging = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP, 'vcpkg-download-cache-'));
+              process.env.GITHUB_WORKSPACE = staging;
+              process.chdir(staging);
+              let pending = Promise.resolve();
+              server = require('http').createServer((request, response) => {
+                pending = pending.then(async () => {
+                  const destination = decodeURIComponent(request.url.slice(1));
+                  const relative = path.relative(path.join(process.env.VCPKG_DIR, 'downloads'), destination);
+                  if (path.basename(relative) !== relative) {
+                    response.writeHead(404).end();
+                    return;
+                  }
+                  const match = /^(.*)\.\d+\.part$/.exec(relative);
+                  if (request.method !== 'GET' || !match || !match[1]) {
+                    core.warning(`Unexpected vcpkg asset destination: ${destination}`);
+                    response.writeHead(400).end();
+                    return;
+                  }
+                  const name = match[1];
+                  const file = path.join(staging, name);
+                  const cachePath = './' + name.replace(/[[?*]/g, '[$&]');
+                  try {
+                    for (const ref of refs) {
+                      // Git refs cannot contain '..', so it separates the ref from the filename.
+                      const prefix = `vcpkg-download-file.${ref.replace(/%/g, '%25').replace(/,/g, '%2C')}..`;
+                      const key = prefix + Buffer.from(name).toString('base64url');
+                      if (key.length > 512) continue;
+                      const restored = await cache.restoreCache([cachePath], key, [], {}, true);
+                      if (restored === key && fs.existsSync(file)) {
+                        response.writeHead(200);
+                        await require('stream/promises').pipeline(fs.createReadStream(file), response);
+                        return;
+                      }
+                      fs.rmSync(file, { force: true });
+                    }
+                    response.writeHead(404).end();
+                  } finally {
+                    fs.rmSync(file, { force: true });
+                  }
+                }).catch(error => {
+                  core.warning(`Could not restore vcpkg download: ${error.message}`);
+                  if (response.headersSent) response.destroy();
+                  else response.writeHead(500).end();
+                });
+              });
+              await new Promise((resolve, reject) => {
+                server.once('error', reject);
+                server.listen(0, '127.0.0.1', resolve);
+              });
+              const client = `
+                const request = require('http').get('http://127.0.0.1:${server.address().port}/' + encodeURIComponent(process.argv[1]), response => {
+                  if (response.statusCode !== 200) { response.resume(); process.exitCode = 1; return; }
+                  const file = require('fs').createWriteStream(process.argv[1]);
+                  response.pipe(file);
+                  file.on('error', error => { console.error(error.message); response.destroy(); process.exitCode = 1; });
+                  response.on('error', error => { console.error(error.message); process.exitCode = 1; });
+                });
+                request.on('error', error => { console.error(error.message); process.exitCode = 1; });
+              `;
+              const encodedClient = Buffer.from(client).toString('base64');
+              const source = `x-script,"${process.execPath}" -e "eval(atob('${encodedClient}'))" {dst}`;
+              buildEnv.X_VCPKG_ASSET_SOURCES = [buildEnv.X_VCPKG_ASSET_SOURCES, source].filter(Boolean).join(';');
+              buildEnv.VCPKG_KEEP_ENV_VARS = [buildEnv.VCPKG_KEEP_ENV_VARS, 'X_VCPKG_ASSET_SOURCES'].filter(Boolean).join(';');
+            } catch (error) {
+              core.warning(`Could not initialize vcpkg download cache: ${error.message}`);
+              if (server?.listening) await new Promise(resolve => server.close(resolve));
+              server = undefined;
+            }
+          }
+          try {
+            await exec.exec(vcpkg, args, { cwd: process.env.VCPKG_DIR, env: buildEnv });
+          } finally {
+            if (server?.listening) await new Promise(resolve => server.close(resolve));
+            if (staging) {
+              process.chdir(originalCwd);
+              try {
+                fs.rmSync(staging, { recursive: true, force: true });
+              } catch (error) {
+                core.warning(`Could not remove temporary vcpkg download cache: ${error.message}`);
+              }
+            }
+          }
       
 
     # The buildenvs are built on the ubuntu-22.04 floor the AppImage jobs rely
